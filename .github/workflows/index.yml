@@ -1,0 +1,40 @@
+name: Release index
+
+# Writes release.json (files, sizes, SHA-256) into a release. The builds of the game start it after an upload.
+on:
+  workflow_dispatch:
+    inputs:
+      tag: { description: Tag of the release, required: true, type: string }
+      mod_api: { description: Mod API of this build (0 for none), default: '0', type: string }
+      pack_format: { description: Pack format of this build (0 for none), default: '0', type: string }
+
+permissions:
+  contents: write
+
+concurrency:
+  group: index-${{ inputs.tag }}
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write release.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          MOD_API: ${{ inputs.mod_api }}
+          PACK_FORMAT: ${{ inputs.pack_format }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > r.json
+          jq --arg api "$MOD_API" --arg format "$PACK_FORMAT" '
+            {"LostInTheForest-win64.zip": "windows-x64", "LostInTheForest-linux64.tar.gz": "linux-x64",
+             "LostInTheForest-android.apk": "android-arm64"} as $systems
+            | { schema: 1, game: "lost-in-the-forest", version: (.tag_name | ltrimstr("v")),
+                date: ([.assets[].updated_at] | max | .[:10]),
+                mod_api: ($api | tonumber), pack_format: ($format | tonumber),
+                files: [.assets[] | select($systems[.name])
+                  | { key: $systems[.name], value: { name, size, sha256: ((.digest // "") | ltrimstr("sha256:")) } }]
+                  | from_entries }' r.json > release.json
+          cat release.json
+          jq -e '.files | length > 0 and all(.[]; .sha256 | length == 64)' release.json
+          gh release upload "$TAG" release.json --clobber -R "$GITHUB_REPOSITORY"
